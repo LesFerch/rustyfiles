@@ -220,6 +220,10 @@ impl Palette {
         Hsla { a: 0.28, ..self.text }
     }
 
+    pub fn dialog_colored_border(&self) -> Hsla {
+        Hsla { a: 0.6, ..self.accent_text }
+    }
+
     pub fn dialog_colored_button(&self, background: Hsla, pressed: bool) -> Hsla {
         let tint = Hsla { h: 0., s: 0., l: if self.accent_text.l > 0.5 { 0. } else { 1. }, a: if pressed { 0.42 } else { 0.28 } };
         let base: Rgba = background.into();
@@ -547,9 +551,13 @@ mod tests {
                 let base: Rgba = color.into();
                 let hover: Rgba = p.dialog_colored_button(color, false).into();
                 let pressed: Rgba = p.dialog_colored_button(color, true).into();
+                let hover_border = hover.blend(p.dialog_colored_border().into());
+                let keyboard_border = hover.blend(p.text.into());
                 let difference = |a: Rgba, b: Rgba| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
                 assert!(difference(base, hover) >= 0.06, "{base:?} -> {hover:?}");
                 assert!(difference(hover, pressed) >= 0.03, "{hover:?} -> {pressed:?}");
+                assert!(difference(hover, hover_border) >= 0.10, "{hover:?} -> {hover_border:?}");
+                assert!(difference(hover_border, keyboard_border) >= 0.10, "{hover_border:?} vs {keyboard_border:?}");
                 assert!(contrast(hover, text) >= contrast(base, text) - 0.01);
             }
         }

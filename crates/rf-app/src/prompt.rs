@@ -606,10 +606,11 @@ impl Render for DialogView {
                     .bg(bg)
                     .text_color(fg)
                     .when(b.kind == Kind::Normal && !keyed, |d| d.border_1().border_color(p.border))
+                    .when(b.kind != Kind::Normal && !keyed, |d| d.border_2().border_color(transparent_black()))
                     .when(b.kind == Kind::Normal, |d| d.hover(|s| s.bg(normal_hover)).active(|s| s.bg(normal_pressed)))
                     .when(b.kind != Kind::Normal, |d| d.hover(|s| {
                         let s = s.bg(p.dialog_colored_button(bg, false));
-                        if keyed { s } else { s.border_2().border_color(fg) }
+                        if keyed { s } else { s.border_color(p.dialog_colored_border()) }
                     }).active(|s| s.bg(p.dialog_colored_button(bg, true))))
                     .child(b.label.clone())
                     .on_click(cx.listener(move |this, _, window, cx| this.press(ix, window, cx))),
@@ -633,7 +634,8 @@ impl Render for DialogView {
                         .rounded(px(4.))
                         .text_sm()
                         .cursor_pointer()
-                        .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(FontWeight::MEDIUM).hover(|s| s.border_1().border_color(p.text)))
+                        .border_1().border_color(transparent_black())
+                        .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(FontWeight::MEDIUM).hover(|s| s.border_color(p.text)))
                         .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(normal_hover)).active(|s| s.bg(normal_pressed)))
                         .child(o.clone())
                         .on_click(cx.listener(move |_, _, _, cx| {
