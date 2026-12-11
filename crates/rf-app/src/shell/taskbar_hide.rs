@@ -141,8 +141,20 @@ pub fn on_settings(cx: &mut App) {
             STALE_LOOKED.store(true, Ordering::SeqCst);
             stale_check();
         }
-        Action::Nothing => follow_fully_hidden(cx),
+        Action::Nothing => {
+            follow_fully_hidden(cx);
+            // (the flight setting changed while the hide runs: the shell hook follows it at once)
+            if cx.has_global::<Hiding>() {
+                rf_win::dock::attention::suppress_min_rect(!keeps_flight(cx));
+            }
+        }
     }
+}
+
+/// Settings › Dock › "Minimized windows fly toward the taskbar": Windows' own flight is kept while the taskbar is hidden. It was
+/// dropped for everyone in 1.1.6; a user missed the motion (Discord, 2026-12-10), so the old way is a switch, off by default.
+fn keeps_flight(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_some_and(|s| s.dock_minimize_flight)
 }
 
 /// `shell_taskbar_fully_hidden` changed while the hide runs: Explorer's auto-hide is given back to the user, or turned on again.
@@ -216,6 +228,9 @@ fn start(cx: &mut App) {
             }
             cx.set_global(Hiding { hider, fully_hidden });
             crate::dock::parts_status::note(Part::Taskbar, None);
+            // while the taskbar is hidden, Explorer's answer points at a button nobody can see: the dock's shell
+            // hook drops the native flight instead, unless Settings › Dock keeps it (`dock_minimize_flight`)
+            rf_win::dock::attention::suppress_min_rect(!keeps_flight(cx));
         }
         Err(e) => {
             log::warn!("taskbar hiding could not start: {e}");
@@ -245,6 +260,8 @@ pub fn fault(cx: &App) -> Option<taskbar_hide::Fault> {
 /// The setting went off: the taskbar comes back, off the interface thread.
 fn turn_off(cx: &mut App) {
     crate::dock::parts_status::note(Part::Taskbar, None);
+    // the taskbar is coming back: Explorer's answer is the right one again
+    rf_win::dock::attention::suppress_min_rect(false);
     let Hiding { hider, .. } = cx.remove_global::<Hiding>();
     hider.set_wanted(false);
     let dir = state_dir();
@@ -276,6 +293,8 @@ pub fn release_autohide_now() {
 /// The host is shutting down: the taskbar is shown again before anything else is torn down. Waits for the thread for three seconds
 /// at most; what it did not finish is the guard's to finish.
 pub fn stop(cx: &mut App) {
+    // (also when the hide was already turned off, so that a hook left answering TRUE does not outlive the hide)
+    rf_win::dock::attention::suppress_min_rect(false);
     if !cx.has_global::<Hiding>() {
         return;
     }
