@@ -262,10 +262,9 @@ fn rename_dialog(name: String, window: &mut Window, cx: &mut App) {
 }
 
 fn delete_dialog(name: String, window: &mut Window, cx: &mut App) {
-    let message = format!("{}: {name}", t!("Delete saved view"));
     crate::prompt::show(
         t!("Delete saved view"),
-        Some(message),
+        Some(name.clone()),
         None,
         vec![
             crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, window, cx| {
@@ -288,13 +287,17 @@ fn apply_dialog(view: WeakEntity<FolderView>, saved: NamedView, window: &mut Win
         return;
     };
     let sync = cx.global::<crate::settings::Settings>().sync_layout;
-    let message = sync.then(|| t!("Using a saved view turns off the shared layout setting.").to_string());
+    let message = if sync {
+        format!("{}\n\n{}", saved.name, t!("Using a saved view turns off the shared layout setting."))
+    } else {
+        saved.name.clone()
+    };
     let folder_view = view.clone();
     let folder_saved = saved.clone();
     let folder_dir = dir.clone();
     crate::prompt::show(
         t!("Apply saved view"),
-        message,
+        Some(message),
         None,
         vec![
             crate::prompt::Button::new(t!("This folder"), crate::prompt::Kind::Primary, move |_, window, cx| {
@@ -324,17 +327,26 @@ fn apply(view: WeakEntity<FolderView>, dir: PathBuf, saved: NamedView, recursive
         }).await;
         let _ = cx.update(|cx| match paths {
             Ok(paths) => {
-                if cx.global::<crate::settings::Settings>().sync_layout {
-                    if !agreed_to_disable_sync {
-                        let _ = owner.update(cx, |_, window, cx| {
-                            crate::prompt::notice(t!("Could not apply saved view"), t!("Shared layouts were enabled. Please try again.").to_string(), window, cx);
-                        });
-                        return;
-                    }
+                let sync = cx.global::<crate::settings::Settings>().sync_layout;
+                if sync && !agreed_to_disable_sync {
+                    let _ = owner.update(cx, |_, window, cx| {
+                        crate::prompt::notice(t!("Could not apply saved view"), t!("Shared layouts were enabled. Please try again.").to_string(), window, cx);
+                    });
+                    return;
+                }
+                if recursive && !crate::layouts::set_view_many(&paths, &saved.layout, &saved.columns, cx) {
+                    let _ = owner.update(cx, |_, window, cx| {
+                        crate::prompt::notice(t!("Could not apply saved view"), limit_message(), window, cx);
+                    });
+                    return;
+                }
+                if !recursive {
+                    crate::layouts::set(&paths[0], saved.layout.clone(), cx);
+                    crate::layouts::set_columns(&paths[0], saved.columns.clone(), cx);
+                }
+                if sync {
                     crate::settings::update(cx, |s| s.sync_layout = false);
                 }
-                crate::layouts::set_many(&paths, &saved.layout, cx);
-                crate::layouts::set_columns_many(&paths, &saved.columns, cx);
                 let _ = view.update(cx, |v, cx| {
                     if matches!(v.location(), rf_core::Location::Path(p) if paths.first() == Some(p)) {
                         v.apply_named_layout(saved.layout, saved.columns, cx);
@@ -352,6 +364,17 @@ fn apply(view: WeakEntity<FolderView>, dir: PathBuf, saved: NamedView, recursive
 }
 
 fn descendants(root: &Path) -> Result<Vec<PathBuf>, String> {
+    descendants_with_limit(root, crate::layouts::MAX)
+}
+
+fn limit_message() -> String {
+    t!("This view would exceed the 4,000-folder limit. No folders were changed.").to_string()
+}
+
+fn descendants_with_limit(root: &Path, limit: usize) -> Result<Vec<PathBuf>, String> {
+    if limit == 0 {
+        return Err(limit_message());
+    }
     let mut paths = vec![root.to_path_buf()];
     let mut index = 0;
     while index < paths.len() {
@@ -370,6 +393,9 @@ fn descendants(root: &Path) -> Result<Vec<PathBuf>, String> {
                         continue;
                     }
                 }
+                if paths.len() + children.len() >= limit {
+                    return Err(limit_message());
+                }
                 children.push(entry.path());
             }
         }
@@ -381,7 +407,7 @@ fn descendants(root: &Path) -> Result<Vec<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NamedView, RenameError, descendants, read_from, remember, rename, same_name, write_to};
+    use super::{NamedView, RenameError, descendants, descendants_with_limit, read_from, remember, rename, same_name, write_to};
     use crate::layouts::FolderLayout;
     use crate::settings::ColumnPrefs;
 
@@ -488,6 +514,9 @@ mod tests {
         assert_eq!(paths.len(), 3);
         assert_eq!(paths[0], dir);
         assert!(paths.contains(&nested));
+        assert_eq!(descendants_with_limit(&dir, 3).unwrap().len(), 3);
+        assert!(descendants_with_limit(&dir, 2).is_err());
+        assert!(descendants_with_limit(&dir, 0).is_err());
         std::fs::remove_file(dir.join("file.txt")).unwrap();
         std::fs::remove_dir(&nested).unwrap();
         std::fs::remove_dir(dir.join("one")).unwrap();

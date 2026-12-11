@@ -18,6 +18,7 @@ pub const EN: &[(&str, &str)] = &[
     ("This folder", "This folder"),
     ("This folder and subfolders", "This folder and subfolders"),
     ("Could not apply saved view", "Could not apply saved view"),
+    ("This view would exceed the 4,000-folder limit. No folders were changed.", "This view would exceed the 4,000-folder limit. No folders were changed."),
     ("Open a folder and try again.", "Open a folder and try again."),
     ("Shared layouts were enabled. Please try again.", "Shared layouts were enabled. Please try again."),
     ("Property sorting and grouping are available only in local folders.", "Property sorting and grouping are available only in local folders."),
