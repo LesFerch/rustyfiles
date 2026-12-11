@@ -224,6 +224,10 @@ impl Palette {
         Hsla { a: 0.6, ..self.accent_text }
     }
 
+    pub fn dialog_primary_hover(&self, style: StyleRefinement) -> StyleRefinement {
+        style.bg(self.dialog_colored_button(self.accent, false))
+    }
+
     pub fn dialog_colored_button(&self, background: Hsla, pressed: bool) -> Hsla {
         let tint = Hsla { h: 0., s: 0., l: if self.accent_text.l > 0.5 { 0. } else { 1. }, a: if pressed { 0.42 } else { 0.28 } };
         let base: Rgba = background.into();
@@ -514,6 +518,18 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes};
+
+    #[test]
+    fn primary_dialog_hover_does_not_cover_the_fill_or_focus_ring() {
+        use gpui_kit::{StyleRefinement, Styled};
+        for p in [Palette::light(), Palette::dark(), Palette::black()] {
+            let hover = p.dialog_primary_hover(StyleRefinement::default());
+            assert!(hover.background.is_some());
+            assert!(hover.border_color.is_none());
+            let focused = p.dialog_primary_hover(StyleRefinement::default().border_color(p.text));
+            assert_eq!(focused.border_color, Some(p.text));
+        }
+    }
 
     #[test]
     fn dialog_button_hover_is_visible_on_dialog_surfaces() {
