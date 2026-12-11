@@ -123,29 +123,33 @@ enum WriteJob {
     Columns(std::path::PathBuf, HashMap<String, crate::settings::ColumnPrefs>),
 }
 
+fn write_job(job: WriteJob) -> Result<(), String> {
+    let (path, text) = match job {
+        WriteJob::Layouts(path, map) => (path, serde_json::to_vec(&map)),
+        WriteJob::Columns(path, map) => (path, serde_json::to_vec(&map)),
+    };
+    let text = text.map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write_jobs(rx: mpsc::Receiver<WriteJob>) {
+    for job in rx {
+        if let Err(e) = write_job(job) {
+            log::error!("layout: could not write: {e}");
+        }
+    }
+}
+
 fn write_later(job: WriteJob) {
     static WRITER: OnceLock<mpsc::Sender<WriteJob>> = OnceLock::new();
     let writer = WRITER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<WriteJob>();
-        if let Err(e) = std::thread::Builder::new().name("rf-layout-writer".into()).spawn(move || {
-            for job in rx {
-                let (path, text) = match job {
-                    WriteJob::Layouts(path, map) => (path, serde_json::to_vec(&map)),
-                    WriteJob::Columns(path, map) => (path, serde_json::to_vec(&map)),
-                };
-                let result = text.map_err(std::io::Error::other).and_then(|text| {
-                    if let Some(dir) = path.parent() {
-                        std::fs::create_dir_all(dir)?;
-                    }
-                    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-                    std::fs::write(&tmp, text)?;
-                    std::fs::rename(tmp, &path)
-                });
-                if let Err(e) = result {
-                    log::error!("layout: could not write {}: {e}", path.display());
-                }
-            }
-        }) {
+        let (tx, rx) = mpsc::channel();
+        if let Err(e) = std::thread::Builder::new().name("rf-layout-writer".into()).spawn(move || write_jobs(rx)) {
             log::error!("layout: could not start writer: {e}");
         }
         tx
@@ -341,10 +345,29 @@ mod tests {
     use serde::Deserialize;
 
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
-    use super::{FolderLayout, MAX, default_grid, default_row, fits, make_room, put_many};
+    use super::{FolderLayout, MAX, WriteJob, default_grid, default_row, fits, make_room, put_many, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
         FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None }
+    }
+
+    #[test]
+    fn layout_writer_keeps_the_last_queued_snapshot() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rustyfiles-layout-writer-{}-{stamp}", std::process::id()));
+        let file = dir.join("layouts.json");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || write_jobs(rx));
+        for sort in [SortKey::Name, SortKey::Modified, SortKey::Size] {
+            tx.send(WriteJob::Layouts(file.clone(), HashMap::from([("c:\\a".into(), layout(sort))]))).unwrap();
+        }
+        drop(tx);
+        worker.join().unwrap();
+        let saved: HashMap<String, FolderLayout> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["c:\\a"].sort, SortKey::Size);
+        assert!(write_job(WriteJob::Layouts(file.join("invalid.json"), HashMap::new())).is_err());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     /// What an older build's layout looked like: five sort keys, no `sort_x`, unknown fields ignored.
@@ -444,6 +467,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<FolderLayout>(&text).unwrap(), l);
         let old: OldLayout = serde_json::from_str(&text).unwrap();
         assert_eq!(old.sort, OldKey::Modified);
+        let old_file = r#"{"view":0,"sort":"Size","desc":true,"dirs_first":true,"group":0}"#;
+        let old: FolderLayout = serde_json::from_str(old_file).unwrap();
+        assert_eq!(old.sort_property, None);
+        assert_eq!(old.group_property, None);
     }
 
     #[test]
