@@ -522,4 +522,23 @@ mod tests {
         std::fs::remove_dir(dir.join("one")).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
+
+    #[test]
+    fn recursive_limit_includes_the_starting_folder() {
+        let dir = temp_path("named-limit");
+        std::fs::create_dir(&dir).unwrap();
+        for i in 0..crate::layouts::MAX - 1 {
+            std::fs::create_dir(dir.join(i.to_string())).unwrap();
+        }
+        let at_limit = descendants(&dir);
+        std::fs::create_dir(dir.join("extra")).unwrap();
+        let over_limit = descendants(&dir);
+        std::fs::remove_dir(dir.join("extra")).unwrap();
+        for i in 0..crate::layouts::MAX - 1 {
+            std::fs::remove_dir(dir.join(i.to_string())).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(at_limit.unwrap().len(), crate::layouts::MAX);
+        assert_eq!(over_limit.unwrap_err(), super::limit_message());
+    }
 }
