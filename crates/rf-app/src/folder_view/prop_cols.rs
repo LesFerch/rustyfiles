@@ -285,7 +285,7 @@ impl FolderView {
     }
 
     /// The chosen columns that fit the pane (the name keeps 180 px), with their place in the list.
-    fn props_visible(&self, cx: &App) -> Vec<(usize, ChosenColumn)> {
+    pub(super) fn props_visible(&self, cx: &App) -> Vec<(usize, ChosenColumn)> {
         let chosen = self.props_chosen(cx);
         if chosen.is_empty() {
             return Vec::new();
@@ -306,9 +306,10 @@ impl FolderView {
     /// sizes the column and moves the ones after it (as the other columns' do, issue 135), a click to sort.
     pub(super) fn props_header_cells(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let vis = self.props_visible(cx);
+        let drawn = self.drawn_widths(cx).props;
         let accent = p.accent;
         let mut out = Vec::with_capacity(vis.len());
-        for (ix, col) in vis {
+        for (n, (ix, col)) in vis.into_iter().enumerate() {
             let name: Arc<str> = Arc::from(col.name.as_str());
             let right = kind_of(&col.name) == PropKind::Number;
             let sorted = self.props.sort.as_ref().filter(|s| *s.name == *name).map(|s| s.dir);
@@ -322,9 +323,8 @@ impl FolderView {
                     .px_2()
                     .gap_1()
                     .items_center()
-                    .w(px(f32::from(col.width)))
+                    .w(px(drawn.get(n).copied().unwrap_or(f32::from(col.width))))
                     .flex_shrink_0()
-                    .rounded(theme::RADIUS_SM)
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .text_color(if sorted.is_some() { p.text } else { p.text_secondary })
@@ -349,6 +349,7 @@ impl FolderView {
                     .child(
                         div()
                             .id(("prop-resize", ix))
+                            .when(drawn.get(n).is_some_and(|&d| d < f32::from(col.width)), |d| d.invisible())
                             .absolute()
                             .right_0()
                             .top_0()
@@ -441,13 +442,18 @@ impl FolderView {
         if vis.is_empty() {
             return None;
         }
-        Some(PropRowCtx { cols: vis.into_iter().map(|(_, c)| (Arc::from(c.name.as_str()), c.width)).collect() })
+        let drawn = self.drawn_widths(cx).props;
+        Some(PropRowCtx {
+            cols: vis.into_iter().enumerate().map(|(n, (_, c))| (Arc::from(c.name.as_str()), drawn.get(n).copied().unwrap_or(f32::from(c.width)))).collect(),
+        })
     }
 
     /// The cells of one row: the text of each value that has arrived, nothing for the others.
     pub(super) fn props_cells(&self, ctx: &PropRowCtx, ei: u32, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let e = &self.entries[ei as usize];
-        let path = (!e.is_dir() && !e.is_cloud_placeholder()).then(|| self.path_of(ei)).flatten();
+        // a folder has a value only in the Comment column from its note (issue 2038)
+        let folder_note = ctx.cols.iter().any(|(name, _)| &**name == wp::COMMENT);
+        let path = ((!e.is_dir() || folder_note) && !e.is_cloud_placeholder()).then(|| self.path_of(ei)).flatten();
         let guard = path.as_ref().map(|_| cache().lock());
         ctx.cols
             .iter()
@@ -458,7 +464,7 @@ impl FolderView {
                 };
                 let right = kind_of(name) == PropKind::Number;
                 div()
-                    .w(px(f32::from(*width)))
+                    .w(px(*width))
                     .flex_shrink_0()
                     .px_2()
                     .flex()
@@ -504,10 +510,12 @@ impl FolderView {
             let now = Instant::now();
             // true: nothing to read for this row (a folder, an online-only file, its values are in, or it
             // ran out of time a moment ago)
+            let comment_wanted = names.iter().any(|n| &**n == wp::COMMENT);
             let done = |vi: usize| -> bool {
                 let Some(&ei) = self.visible.get(vi) else { return true };
                 let e = &self.entries[ei as usize];
-                if e.is_dir() || e.is_cloud_placeholder() {
+                // a folder is read only for its note and only when Explorer would honour it (issue 2038)
+                if e.is_cloud_placeholder() || (e.is_dir() && (!comment_wanted || e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) == 0)) {
                     return true;
                 }
                 match self.path_of(ei) {
@@ -1049,7 +1057,7 @@ impl FolderView {
 
 /// What the rows need to draw the property cells: the shown columns (name, width).
 pub(super) struct PropRowCtx {
-    cols: Vec<(Arc<str>, u16)>,
+    cols: Vec<(Arc<str>, f32)>,
 }
 
 // ------------------------------------------------------------------ the background job
@@ -1094,7 +1102,7 @@ fn gather(
     for (ci, chunk) in entries.chunks(2048).enumerate() {
         let guard = cache.lock();
         for (k, e) in chunk.iter().enumerate() {
-            if e.is_dir() || e.is_cloud_placeholder() {
+            if e.is_cloud_placeholder() || (e.is_dir() && (&**name != wp::COMMENT || e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) == 0)) {
                 cells.push(PropCell::empty());
                 continue;
             }

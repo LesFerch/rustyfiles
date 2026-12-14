@@ -11,6 +11,7 @@ pub mod app_icon {
     use std::path::PathBuf;
     pub fn candidates() -> Vec<PathBuf> { Vec::new() }
     pub fn apply(_wanted: Option<&str>) -> usize { 0 }
+    pub fn apply_to_windows(_wanted: Option<&str>) -> usize { 0 }
 }
 
 pub mod apps_direct {}
@@ -266,19 +267,78 @@ pub mod default_fm {
         pub program_exists: bool,
     }
 
-    pub fn is_enabled(_classes: &str) -> bool { false }
-    pub fn enable(_exe: &str, _classes: &str) -> anyhow::Result<()> {
-        anyhow::bail!("default file manager registration is not implemented on Linux yet")
+    // The default file manager on Linux is the program of `inode/directory` in mimeapps.list, set with `xdg-mime` (issue 2).
+    pub const DESKTOP_ID: &str = "com.rustyfiles.linux.desktop";
+
+    fn query() -> Option<String> {
+        let out = std::process::Command::new("xdg-mime").args(["query", "default", "inode/directory"]).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
-    pub fn disable(_classes: &str) -> anyhow::Result<()> { Ok(()) }
+    pub fn is_enabled(_classes: &str) -> bool { query().is_some_and(|d| d == DESKTOP_ID) }
+
+    fn installed_entry() -> bool {
+        let mut roots = vec![dirs::data_dir().unwrap_or_default()];
+        let sys = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+        roots.extend(sys.split(':').map(PathBuf::from));
+        roots.iter().any(|d| d.join("applications").join(DESKTOP_ID).is_file())
+    }
+
+    /// The desktop entry, written for this user when no package installed one (a build run from its folder).
+    pub fn entry_text(exe: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=RustyFiles\nGenericName=File Manager\nExec=\"{exe}\" %U\nIcon=rustyfiles\nTerminal=false\nCategories=System;FileTools;FileManager;Utility;Core;\nMimeType=inode/directory;\nStartupWMClass=com.rustyfiles.linux\n"
+        )
+    }
+
+    pub fn enable(exe: &str, _classes: &str) -> anyhow::Result<()> {
+        if !installed_entry() {
+            let dir = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("no data folder"))?.join("applications");
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(DESKTOP_ID), entry_text(exe))?;
+        }
+        let ok = std::process::Command::new("xdg-mime")
+            .args(["default", DESKTOP_ID, "inode/directory"])
+            .status()
+            .map_err(|e| anyhow::anyhow!("xdg-mime (xdg-utils) could not be started: {e}"))?
+            .success();
+        anyhow::ensure!(ok, "xdg-mime could not set the default file manager");
+        Ok(())
+    }
+
+    /// mimeapps.list without us as the program of `inode/directory`: our name leaves the line, another program's stays, and a
+    /// line left empty goes.
+    pub fn without_us(text: &str) -> String {
+        let mut out = String::new();
+        for line in text.lines() {
+            if let Some(list) = line.trim().strip_prefix("inode/directory=").filter(|l| l.split(';').any(|d| d == DESKTOP_ID)) {
+                let rest: Vec<&str> = list.split(';').filter(|d| !d.is_empty() && *d != DESKTOP_ID).collect();
+                if rest.is_empty() {
+                    continue;
+                }
+                out.push_str(&format!("inode/directory={};\n", rest.join(";")));
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn disable(_classes: &str) -> anyhow::Result<()> {
+        let Some(path) = dirs::config_dir().map(|d| d.join("mimeapps.list")) else { return Ok(()) };
+        let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+        let new = without_us(&text);
+        if new != text {
+            std::fs::write(&path, new)?;
+        }
+        Ok(())
+    }
     pub fn heal(_exe: &str, _classes: &str) -> bool { false }
     pub fn add_archives(_exe: &str, _classes: &str) -> bool { false }
     pub fn forwarded_recently(_arg: &str) -> bool { false }
     pub fn note_forward(_arg: &str) {}
     pub fn other_folder_handler(_classes: &str) -> Option<OtherHandler> { None }
-    pub fn take_over_folders(_exe: &str, _classes: &str) -> anyhow::Result<()> {
-        anyhow::bail!("default file manager registration is not implemented on Linux yet")
-    }
+    pub fn take_over_folders(exe: &str, classes: &str) -> anyhow::Result<()> { enable(exe, classes) }
 }
 
 pub mod desktop {}
@@ -654,7 +714,40 @@ pub mod network {
     }
     pub fn server_root(_p: &Path) -> Option<String> { None }
     pub fn shares(_server: &str) -> std::io::Result<Vec<Share>> { Ok(Vec::new()) }
-    pub fn lan_link() -> Option<(LinkType, u32)> { None }
+    /// The link toward the outside and its rate in Mbit/s, as on Windows: the interface of the default route
+    /// (/proc/net/route), Wi-Fi when it has a `wireless` folder in sysfs (its transmit rate from `iw`), else Ethernet's
+    /// `speed`. Issue 2: Ferry's speed estimate had no link to start from on Linux.
+    pub fn lan_link() -> Option<(LinkType, u32)> {
+        let routes = std::fs::read_to_string("/proc/net/route").ok()?;
+        let iface = default_route(&routes)?;
+        let sys = Path::new("/sys/class/net").join(&iface);
+        if sys.join("wireless").exists() {
+            let out = std::process::Command::new("iw").args(["dev", &iface, "link"]).output().ok()?;
+            return wifi_rate(&String::from_utf8_lossy(&out.stdout)).map(|m| (LinkType::Wifi, m));
+        }
+        let mbps = std::fs::read_to_string(sys.join("speed")).ok()?.trim().parse::<i64>().ok().filter(|m| *m > 0)?;
+        let kind = if sys.join("device").exists() { LinkType::Ethernet } else { LinkType::Other };
+        Some((kind, mbps.min(i64::from(u32::MAX)) as u32))
+    }
+    /// The interface of the first default route (destination 0.0.0.0) in /proc/net/route's text.
+    fn default_route(table: &str) -> Option<String> {
+        table.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|f| f.len() > 2 && f[1] == "00000000").map(|f| f[0].to_string())
+    }
+    /// "tx bitrate: 135.0 MBit/s ..." in `iw dev <if> link`'s text, in whole Mbit/s.
+    fn wifi_rate(text: &str) -> Option<u32> {
+        let rest = text.lines().find_map(|l| l.trim().strip_prefix("tx bitrate:"))?;
+        let m = rest.split_whitespace().next()?.parse::<f32>().ok()?;
+        (m >= 1.).then_some(m as u32)
+    }
+    #[cfg(test)]
+    #[test]
+    fn the_link_is_read_from_the_route_table_and_iw() {
+        let table = "Iface\tDestination\tGateway\tFlags\nwlp3s0\t0044A8C0\t00000000\t0001\nwlp3s0\t00000000\t0144A8C0\t0003\n";
+        assert_eq!(default_route(table).as_deref(), Some("wlp3s0"));
+        assert_eq!(default_route("Iface\tDestination\n"), None);
+        assert_eq!(wifi_rate("Connected to x\n\trx bitrate: 150.0 MBit/s\n\ttx bitrate: 135.0 MBit/s MCS 6\n"), Some(135));
+        assert_eq!(wifi_rate("Not connected.\n"), None);
+    }
     pub fn network_shortcuts() -> Vec<(String, PathBuf)> { Vec::new() }
     pub fn map_drive_dialog(_owner: isize) {}
     pub fn disconnect_drive_dialog(_owner: isize) {}

@@ -330,7 +330,7 @@ fn set_columns_inner(paths: &[std::path::PathBuf], cols: &crate::settings::Colum
             if let Some(f) = columns_file() {
                 write_later(WriteJob::Columns(f, s.map.clone()));
             } else {
-                log::error!("folder columns: no configuration directory");
+                log::error!("layout: no configuration directory");
             }
         });
     })
@@ -472,7 +472,6 @@ mod tests {
         assert_eq!(old.sort_property, None);
         assert_eq!(old.group_property, None);
     }
-
     #[test]
     fn applying_to_many_folders_respects_the_existing_limit() {
         let mut map = HashMap::new();
